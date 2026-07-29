@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>aanwezig.be | De online aanwezigheidslijst</title>
+
+<!-- Tailwind (CDN) + brand-kleuren. Dit configuratie-blokje moet inline/vóór de
+     scan staan, vandaar dat enkel dit stukje niet in een apart bestand zit. -->
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+  tailwind.config = {
+    theme: {
+      extend: {
+        colors: {
+          ink: '#1C2321',
+          paper: '#FBF6EC',
+          coral: '#E2574B', hovercoral: '#C8463C',
+          amber: '#F2A73B', hoveramber: '#DE9327',
+          teal: '#0E3F3A', hoverteal: '#0A2E2A',
+          mist: '#E4EFEA',
+          // Backwards-compatible aliases (bestaande klasses als bg-red/bg-yellow blijven werken)
+          red: '#E2574B', hoverred: '#C8463C',
+          yellow: '#F2A73B', hoveryellow: '#DE9327',
+          cream: '#FBF6EC', card: '#FAFAFA'
+        },
+        fontFamily: {
+          heading: ['Fraunces','serif'],
+          body: ['Inter','sans-serif'],
+          mono: ['"IBM Plex Mono"','monospace']
+        }
+      }
+    }
+  }
+</script>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,500&family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div id="app"></div>
+
+<!-- type="module" zorgt voor de imports tussen /js bestanden.
+     Werkt niet met dubbelklikken op het bestand (file://) — draai een lokale
+     server of deploy naar Netlify/Vercel/GitHub Pages, zie README.md -->
+<script type="module" src="js/router.js"></script>
+</body>
+</html>
