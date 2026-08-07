@@ -45,6 +45,8 @@ input:focus, textarea:focus {
   position: relative;
 }
 
+
+
 @media (prefers-reduced-motion: no-preference) {
   .hero-card {
     animation: heroFloat 6s ease-in-out infinite;

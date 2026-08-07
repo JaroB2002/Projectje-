@@ -24,6 +24,82 @@ create policy "Gebruikers kunnen enkel hun eigen profiel wijzigen"
   on public.profiles for update
   using (auth.uid() = id);
 
+-- ---------------------------------------------------------
+-- 1b. ADMIN-VLAG — enkel instelbaar via de SQL Editor, NOOIT via de app
+--
+-- Belangrijk: de update-policy hierboven laat toe dat je je EIGEN rij
+-- wijzigt (bv. je naam) — maar zonder extra bescherming zou dat ook
+-- betekenen dat je via een rechtstreekse API-aanroep `is_admin: true` op
+-- jezelf zou kunnen zetten! Deze trigger zet is_admin altijd stiekem terug
+-- naar de oude waarde zodra de wijziging via de normale app/API gebeurt
+-- (dus via de 'authenticated'-rol). Enkel een rechtstreekse SQL-aanroep in
+-- de Supabase SQL Editor (geen JWT-context, dus auth.role() is dan leeg)
+-- kan is_admin dus effectief veranderen.
+-- ---------------------------------------------------------
+alter table public.profiles add column if not exists is_admin boolean not null default false;
+
+create or replace function public.protect_is_admin()
+returns trigger
+language plpgsql
+security definer set search_path = public
+as $$
+begin
+  if new.is_admin is distinct from old.is_admin and auth.role() is distinct from null then
+    new.is_admin := old.is_admin;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists on_profiles_protect_admin on public.profiles;
+create trigger on_profiles_protect_admin
+  before update on public.profiles
+  for each row execute procedure public.protect_is_admin();
+
+-- Garandeert dat er ooit maar 1 admin-account in de HELE app kan bestaan
+-- (de eigenaar van het platform) — dit is een "partial unique index": alle
+-- rijen met is_admin = true delen dezelfde geïndexeerde waarde (true), dus
+-- Postgres laat er nooit meer dan 1 tegelijk toe. Een 2de poging (via
+-- INSERT of UPDATE) faalt met een duidelijke fout, geverifieerd met een
+-- echte Postgres-test.
+create unique index if not exists only_one_admin_allowed on public.profiles (is_admin) where is_admin = true;
+
+-- Om jezelf admin te maken: ga naar SQL Editor en run (met je eigen e-mail):
+--   update public.profiles set is_admin = true
+--   where id = (select id from auth.users where email = 'jouw-email@example.com');
+
+-- ---------------------------------------------------------
+-- 1c. Alle gebruikers opvragen — ENKEL bruikbaar door een admin.
+--
+-- Belangrijk: de controle "ben je wel admin?" gebeurt HIER, binnen de
+-- functie zelf (security definer) — niet enkel in de app-code. Zelfs als
+-- iemand deze functie rechtstreeks via de API zou aanroepen zonder de
+-- normale app te gebruiken, faalt dit gewoon als hun profiel geen
+-- is_admin = true heeft. E-mailadressen liggen normaal nergens toegankelijk
+-- voor gewone gebruikers (auth.users is geen publieke tabel) — deze functie
+-- is de enige, bewust beperkte uitzondering.
+-- ---------------------------------------------------------
+create or replace function public.admin_list_users()
+returns table (id uuid, name text, email text, created_at timestamptz, is_admin boolean, event_count bigint)
+language plpgsql
+security definer set search_path = public
+as $$
+begin
+  if not exists (select 1 from public.profiles where profiles.id = auth.uid() and profiles.is_admin = true) then
+    raise exception 'Niet toegestaan: enkel een admin mag de gebruikerslijst opvragen.';
+  end if;
+  return query
+    select p.id, p.name, u.email, p.created_at, p.is_admin,
+           (select count(*) from public.events e where e.owner_id = p.id) as event_count
+    from public.profiles p
+    join auth.users u on u.id = p.id
+    order by p.created_at desc;
+end;
+$$;
+
+revoke all on function public.admin_list_users() from public;
+grant execute on function public.admin_list_users() to authenticated;
+
 drop policy if exists "Gebruikers kunnen enkel hun eigen profiel aanmaken" on public.profiles;
 create policy "Gebruikers kunnen enkel hun eigen profiel aanmaken"
   on public.profiles for insert
@@ -161,6 +237,12 @@ create table if not exists public.attendees (
   name            text not null,
   status          text not null check (status in ('aanwezig','kan_niet','in_afwachting')),
   opmerking       text,
+  -- Aantal personen die deze gast vertegenwoordigt (zichzelf inbegrepen) —
+  -- bv. een gezin dat samen 1x reageert. Enkel relevant bij status 'aanwezig'.
+  guest_count     integer not null default 1 check (guest_count >= 1 and guest_count <= 50),
+  -- Optioneel e-mailadres van de gast — NIET geverifieerd (geen bevestigingsmail,
+  -- dat vraagt een e-maildienst zoals Resend, zie de herinneringen-feature later).
+  email           text,
   -- Geheime, niet-raadbare token: hiermee kan een gast later zijn EIGEN
   -- antwoord terugvinden en wijzigen, zonder dat we namen moeten matchen
   -- (en zonder dat we ooit de volledige gastenlijst aan bezoekers tonen).
@@ -176,6 +258,16 @@ alter table public.attendees enable row level security;
 -- dit voegt de ontbrekende kolommen alsnog toe zonder iets te breken.
 alter table public.attendees add column if not exists edit_token uuid not null default gen_random_uuid() unique;
 alter table public.attendees add column if not exists previous_status text;
+alter table public.attendees add column if not exists guest_count integer not null default 1;
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint where conname = 'attendees_guest_count_check'
+  ) then
+    alter table public.attendees add constraint attendees_guest_count_check check (guest_count >= 1 and guest_count <= 50);
+  end if;
+end $$;
+alter table public.attendees add column if not exists email text;
 alter table public.attendees add column if not exists updated_at timestamptz;
 
 -- Gasten hebben geen account nodig om te reageren op een uitnodiging.
@@ -294,15 +386,104 @@ create table if not exists public.messages (
 alter table public.messages enable row level security;
 
 -- Iedereen (ook niet-ingelogde bezoekers) mag een bericht versturen.
--- Niemand kan berichten via de publieke API terug uitlezen — enkel jijzelf,
--- via het Supabase-dashboard (Table Editor), met je eigen account-rechten.
+-- Enkel een admin (zie is_admin hierboven) kan ze terug uitlezen via de app;
+-- verder kan enkel jijzelf via het Supabase-dashboard (Table Editor).
 drop policy if exists "Iedereen kan een contactbericht versturen" on public.messages;
 create policy "Iedereen kan een contactbericht versturen"
   on public.messages for insert
   with check (true);
 
+drop policy if exists "Enkel een admin kan contactberichten lezen" on public.messages;
+create policy "Enkel een admin kan contactberichten lezen"
+  on public.messages for select
+  using (exists (select 1 from public.profiles where profiles.id = auth.uid() and profiles.is_admin = true));
+
 -- ---------------------------------------------------------
--- 5. Handige indexen
+-- 4b. FEEDBACK (van het feedback-knopje, testfase)
+-- ---------------------------------------------------------
+create table if not exists public.feedback (
+  id         uuid primary key default gen_random_uuid(),
+  message    text not null,
+  email      text,
+  page       text,
+  user_id    uuid references auth.users(id) on delete set null,
+  created_at timestamptz not null default now()
+);
+
+alter table public.feedback enable row level security;
+
+-- Iedereen (ook niet-ingelogde bezoekers) mag feedback achterlaten.
+-- Enkel een admin kan ze terug uitlezen via de app.
+drop policy if exists "Iedereen kan feedback achterlaten" on public.feedback;
+create policy "Iedereen kan feedback achterlaten"
+  on public.feedback for insert
+  with check (true);
+
+drop policy if exists "Enkel een admin kan feedback lezen" on public.feedback;
+create policy "Enkel een admin kan feedback lezen"
+  on public.feedback for select
+  using (exists (select 1 from public.profiles where profiles.id = auth.uid() and profiles.is_admin = true));
+
+-- Laat een admin ook de aanwezigen van EENDER WELK evenement inzien
+-- (nodig voor het insight-dashboard/troubleshooting), naast de bestaande
+-- eigenaar/mede-organisator-toegang.
+drop policy if exists "Een admin kan alle aanwezigen zien" on public.attendees;
+create policy "Een admin kan alle aanwezigen zien"
+  on public.attendees for select
+  using (exists (select 1 from public.profiles where profiles.id = auth.uid() and profiles.is_admin = true));
+
+-- ---------------------------------------------------------
+-- 6. Veiligheidshardening: lengte-limieten op tekstvelden
+--
+-- Zonder dit zou iemand (ook een niet-ingelogde bezoeker, via de publieke
+-- insert-policies) in principe enorme hoeveelheden tekst kunnen posten in
+-- eender welk veld — dat kost opslagruimte en kan de databank vertragen.
+-- Deze limieten zijn ruim genoeg voor normaal gebruik, maar sluiten misbruik
+-- uit. Veilig om te herhalen: elke constraint wordt enkel toegevoegd als
+-- hij nog niet bestaat.
+-- ---------------------------------------------------------
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'events_title_len') then
+    alter table public.events add constraint events_title_len check (char_length(title) <= 200);
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'events_place_len') then
+    alter table public.events add constraint events_place_len check (place is null or char_length(place) <= 300);
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'events_description_len') then
+    alter table public.events add constraint events_description_len check (description is null or char_length(description) <= 5000);
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'attendees_name_len') then
+    alter table public.attendees add constraint attendees_name_len check (char_length(name) <= 200);
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'attendees_opmerking_len') then
+    alter table public.attendees add constraint attendees_opmerking_len check (opmerking is null or char_length(opmerking) <= 2000);
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'attendees_email_len') then
+    alter table public.attendees add constraint attendees_email_len check (email is null or char_length(email) <= 320);
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'attendees_host_note_len') then
+    alter table public.attendees add constraint attendees_host_note_len check (host_note is null or char_length(host_note) <= 1000);
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'messages_name_len') then
+    alter table public.messages add constraint messages_name_len check (char_length(name) <= 200);
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'messages_email_len') then
+    alter table public.messages add constraint messages_email_len check (char_length(email) <= 320);
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'messages_message_len') then
+    alter table public.messages add constraint messages_message_len check (char_length(message) <= 5000);
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'feedback_message_len') then
+    alter table public.feedback add constraint feedback_message_len check (char_length(message) <= 5000);
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'feedback_email_len') then
+    alter table public.feedback add constraint feedback_email_len check (email is null or char_length(email) <= 320);
+  end if;
+end $$;
+
+-- ---------------------------------------------------------
+-- 7. Handige indexen
 -- ---------------------------------------------------------
 create index if not exists idx_events_owner on public.events(owner_id);
 create index if not exists idx_events_code on public.events(code);

@@ -2,8 +2,57 @@
 <html lang="nl">
 <head>
 <meta charset="utf-8" />
+<!-- Cruciaal voor correcte werking met echte URL's (bv. /uitnodiging/CODE):
+     zonder deze base-tag zou de browser op een pagina met een dieper pad
+     de eigen bestanden (js/router.js, css/style.css) proberen laden
+     relatief aan dat pad i.p.v. de site-root, en daardoor 404's/verkeerde
+     MIME-types krijgen. Dit VEREIST dat de app op de root van de server
+     staat (zie README.md — lokaal dus vanuit de `uitgenodigd-app`-map
+     zelf draaien, niet vanuit een bovenliggende map). -->
+<base href="/">
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>aanwezig.be | De online aanwezigheidslijst</title>
+<title>aanwezig.be | Gratis online aanwezigheidslijst voor je feest of evenement</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<meta name="description" content="Maak in enkele minuten een gratis online aanwezigheidslijst voor je feest, verjaardag, BBQ, huiswarming of bedrijfsevent. Verstuur 1 link, en je gasten laten zelf weten of ze komen." />
+<meta name="robots" content="index, follow" />
+
+<!-- Open Graph (Facebook, WhatsApp, LinkedIn, ...) -->
+<meta property="og:type" content="website" />
+<meta property="og:site_name" content="aanwezig.be" />
+<meta property="og:title" content="aanwezig.be | Gratis online aanwezigheidslijst voor je feest of evenement" />
+<meta property="og:description" content="Maak in enkele minuten een gratis online aanwezigheidslijst voor je feest, verjaardag, BBQ, huiswarming of bedrijfsevent. Verstuur 1 link, en je gasten laten zelf weten of ze komen." />
+<meta property="og:image" content="https://aanwezig.be/og-image.png" />
+<meta property="og:image:width" content="1200" />
+<meta property="og:image:height" content="630" />
+<meta property="og:url" content="https://aanwezig.be/" />
+<meta property="og:locale" content="nl_BE" />
+
+<!-- Twitter/X card -->
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="twitter:image" content="https://aanwezig.be/og-image.png" />
+<meta name="twitter:title" content="aanwezig.be | Gratis online aanwezigheidslijst" />
+<meta name="twitter:description" content="Maak in enkele minuten een gratis online aanwezigheidslijst voor je feest of evenement." />
+
+<link rel="canonical" href="https://aanwezig.be/" />
+
+<!-- Structured data: helpt Google (en AI-overviews) begrijpen wat dit is. -->
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "WebApplication",
+  "name": "aanwezig.be",
+  "url": "https://aanwezig.be/",
+  "description": "Gratis online aanwezigheidslijst voor feesten, verjaardagen, BBQ's, huiswarmings en bedrijfsevents. Verstuur 1 link en gasten laten zelf weten of ze komen.",
+  "applicationCategory": "EventManagementApplication",
+  "operatingSystem": "Any (webgebaseerd)",
+  "offers": {
+    "@type": "Offer",
+    "price": "0",
+    "priceCurrency": "EUR"
+  },
+  "inLanguage": "nl-BE"
+}
+</script>
 
 <!-- Tailwind (CDN) + brand-kleuren. Dit configuratie-blokje moet inline/vóór de
      scan staan, vandaar dat enkel dit stukje niet in een apart bestand zit. -->
@@ -36,7 +85,7 @@
 
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,500&family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="/css/style.css">
 </head>
 <body>
 <div id="app"></div>
@@ -44,6 +93,6 @@
 <!-- type="module" zorgt voor de imports tussen /js bestanden.
      Werkt niet met dubbelklikken op het bestand (file://) — draai een lokale
      server of deploy naar Netlify/Vercel/GitHub Pages, zie README.md -->
-<script type="module" src="js/router.js"></script>
+<script type="module" src="/js/router.js"></script>
 </body>
 </html>

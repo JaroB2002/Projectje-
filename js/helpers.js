@@ -59,7 +59,7 @@ function fallbackCopy(text) {
 }
 
 export function shareUrl(code) {
-  return location.origin + location.pathname + "#/uitnodiging/" + code;
+  return location.origin + "/uitnodiging/" + code;
 }
 
 const COMMON_PASSWORDS = [
@@ -86,6 +86,11 @@ export function statusLabel(status) {
 
 export function mapsUrl(place) {
   return "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(place);
+}
+
+// Geen API-sleutel nodig voor deze embed-vorm van Google Maps.
+export function mapsEmbedUrl(place) {
+  return "https://www.google.com/maps?q=" + encodeURIComponent(place) + "&output=embed";
 }
 
 // Bouwt een .ics-bestand (agenda-uitnodiging) en start de download meteen.
@@ -124,19 +129,37 @@ export function downloadIcs({ title, description, place, startIso, durationHours
 }
 
 // Zet een lijst van aanwezigen om naar een CSV-bestand en start de download.
-export function downloadAttendeesCsv(eventTitle, attendees) {
-  const header = ["Naam", "Status", "Opmerking", "Bevestigd op", "Gewijzigd op", "Was eerst"];
+// Bouwt de CSV-tekst zelf op — apart van downloadAttendeesCsv hieronder zodat
+// de Google Drive-export dezelfde opbouw kan hergebruiken zonder een
+// browser-download te moeten triggeren.
+export function buildAttendeesCsv(attendees) {
+  const header = ["Naam", "Status", "Aantal personen", "E-mailadres", "Opmerking", "Bevestigd op", "Gewijzigd op", "Was eerst"];
   const rows = attendees.map((a) => [
     a.name,
     statusLabel(a.status),
+    a.guest_count || 1,
+    a.email || "",
     a.opmerking || "",
     a.created_at ? new Date(a.created_at).toLocaleString("nl-BE") : "",
     a.updated_at ? new Date(a.updated_at).toLocaleString("nl-BE") : "",
     a.previous_status ? statusLabel(a.previous_status) : "",
   ]);
-  const escCsv = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-  const csv = [header, ...rows].map((r) => r.map(escCsv).join(";")).join("\r\n");
+  // Voorkomt CSV-formule-injectie: een cel die begint met =, +, -, @ (of een
+  // tab/CR) wordt door Excel/Google Sheets als een FORMULE uitgevoerd zodra
+  // je het bestand opent. Iemand zou dus bv. een naam kunnen invullen als
+  // `=HYPERLINK("http://kwaadaardig.be")` en die zou dan actief worden in
+  // jouw spreadsheet. Door zo'n cel te laten beginnen met een aanhalingsteken
+  // blijft de tekst gewoon zichtbaar, maar wordt ze nooit als formule gelezen.
+  const neutralizeFormula = (v) => {
+    const s = String(v ?? "");
+    return /^[=+\-@\t\r]/.test(s) ? "'" + s : s;
+  };
+  const escCsv = (v) => `"${neutralizeFormula(v).replace(/"/g, '""')}"`;
+  return [header, ...rows].map((r) => r.map(escCsv).join(";")).join("\r\n");
+}
 
+export function downloadAttendeesCsv(eventTitle, attendees) {
+  const csv = buildAttendeesCsv(attendees);
   const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -146,6 +169,30 @@ export function downloadAttendeesCsv(eventTitle, attendees) {
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
+}
+
+// Simpele, lichte spam-afweer voor formulieren zonder login (contact,
+// feedback): een honeypot-veld (bots vullen typisch elk zichtbaar veld in,
+// mensen zien het nooit omdat het visueel verborgen is) + een korte
+// afkoelperiode per browser via localStorage. Dit stopt casual spam-bots en
+// per-ongeluk-dubbel-klikken, maar geen doelgerichte aanval — daarvoor zou
+// je server-side rate limiting of een captcha (bv. Turnstile) nodig hebben.
+export function isLikelySpam(honeypotValue) {
+  return !!honeypotValue;
+}
+
+export function checkCooldown(key, seconds) {
+  const last = Number(localStorage.getItem("cooldown_" + key) || 0);
+  const now = Date.now();
+  if (now - last < seconds * 1000) {
+    const wait = Math.ceil((seconds * 1000 - (now - last)) / 1000);
+    return { blocked: true, wait };
+  }
+  return { blocked: false };
+}
+
+export function setCooldown(key) {
+  try { localStorage.setItem("cooldown_" + key, String(Date.now())); } catch (err) { /* privénavigatie o.i.d. */ }
 }
 
 export function toast(msg, kind) {

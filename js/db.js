@@ -4,6 +4,7 @@
 // =========================================================
 import { supabase } from "./supabaseClient.js";
 import { genCode, slugify } from "./helpers.js";
+import { state } from "./state.js";
 
 /* ---------- AUTH ---------- */
 
@@ -53,6 +54,19 @@ export async function updatePassword(newPassword) {
   return data;
 }
 
+// "Wachtwoord vergeten" — dit werkt via Supabase's eigen ingebouwde
+// transactionele e-mail (dus geen Resend of andere maildienst nodig, dit
+// draait los van de app-eigen e-mailfuncties). Supabase stuurt een link naar
+// het e-mailadres; wie daarop klikt komt op /reset-wachtwoord terecht met
+// een tijdelijke sessie, en kan dan meteen updatePassword() hierboven
+// gebruiken om een nieuw wachtwoord in te stellen.
+export async function requestPasswordReset(email) {
+  const { error } = await supabase.auth.resetPasswordForEmail(email, {
+    redirectTo: location.origin + "/reset-wachtwoord",
+  });
+  if (error) throw error;
+}
+
 // Roept een Supabase Edge Function aan die het account (en, via de foreign
 // keys, al zijn evenementen en aanwezigen) definitief verwijdert. Dit MOET
 // via een Edge Function lopen — de anon key mag nooit accounts verwijderen.
@@ -66,7 +80,13 @@ export async function deleteMyAccount() {
 export async function signInWithGoogle() {
   const { data, error } = await supabase.auth.signInWithOAuth({
     provider: "google",
-    options: { redirectTo: location.origin + location.pathname + "#/dashboard" },
+    // Altijd naar de root redirecten, nooit naar location.pathname: nu
+    // routes echte paden zijn (i.p.v. hash-fragmenten) kan dat pad van
+    // alles zijn (bv. /login of /register), en Supabase levert de
+    // sessie-token terug als een #-fragment op deze exacte URL. De
+    // navigatie naar /dashboard gebeurt in router.js zodra de sessie
+    // effectief binnenkomt.
+    options: { redirectTo: location.origin + "/" },
   });
   if (error) throw error;
   return data;
@@ -93,7 +113,7 @@ export function onAuthChange(callback) {
 export async function getProfile(userId) {
   const { data, error } = await supabase
     .from("profiles")
-    .select("id, name")
+    .select("id, name, is_admin")
     .eq("id", userId)
     .single();
   if (error) throw error;
@@ -277,19 +297,20 @@ export async function listAttendees(eventId) {
 // zodat het dashboard niet 1 query per event-kaart moet doen.
 export async function countsForEvents(eventIds) {
   const map = {};
-  eventIds.forEach((id) => (map[id] = { aanwezig: 0, kanniet: 0, afwachting: 0 }));
+  eventIds.forEach((id) => (map[id] = { aanwezig: 0, kanniet: 0, afwachting: 0, aanwezigPersonen: 0 }));
   if (eventIds.length === 0) return map;
 
   const { data, error } = await supabase
     .from("attendees")
-    .select("event_id, status")
+    .select("event_id, status, guest_count")
     .in("event_id", eventIds);
   if (error) throw error;
 
   data.forEach((row) => {
     const bucket = map[row.event_id];
     if (!bucket) return;
-    if (row.status === "aanwezig") bucket.aanwezig++;
+    const count = row.guest_count || 1;
+    if (row.status === "aanwezig") { bucket.aanwezig++; bucket.aanwezigPersonen += count; }
     else if (row.status === "kan_niet") bucket.kanniet++;
     else bucket.afwachting++;
   });
@@ -298,10 +319,15 @@ export async function countsForEvents(eventIds) {
 
 // Geeft de aangemaakte rij terug (incl. edit_token), zodat de gast nadien
 // zijn eigen antwoord kan terugvinden en wijzigen.
-export async function addAttendee(eventId, { name, status, opmerking }) {
+export async function addAttendee(eventId, { name, status, opmerking, guestCount, email }) {
   const { data, error } = await supabase
     .from("attendees")
-    .insert({ event_id: eventId, name, status, opmerking: opmerking || null })
+    .insert({
+      event_id: eventId, name, status,
+      opmerking: opmerking || null,
+      guest_count: guestCount || 1,
+      email: email || null,
+    })
     .select()
     .single();
   if (error) throw error;
@@ -320,15 +346,86 @@ export async function getAttendeeByToken(token) {
 
 // Wijzigt een bestaand antwoord. De databank-trigger houdt automatisch
 // previous_status en updated_at bij als de status effectief verandert.
-export async function updateAttendeeStatus(token, { name, status, opmerking }) {
+export async function updateAttendeeStatus(token, { name, status, opmerking, guestCount, email }) {
   const { data, error } = await supabase
     .from("attendees")
-    .update({ name, status, opmerking: opmerking || null })
+    .update({
+      name, status,
+      opmerking: opmerking || null,
+      guest_count: guestCount || 1,
+      email: email || null,
+    })
     .eq("edit_token", token)
     .select()
     .single();
   if (error) throw error;
   return data;
+}
+
+/* ---------- ADMIN (enkel zichtbaar/bruikbaar als profiles.is_admin = true) ---------- */
+
+export async function getAdminStats() {
+  const [{ count: userCount }, { count: eventCount }, attendeesRes] = await Promise.all([
+    supabase.from("profiles").select("id", { count: "exact", head: true }),
+    supabase.from("events").select("id", { count: "exact", head: true }),
+    supabase.from("attendees").select("guest_count, status"),
+  ]);
+  const attendees = attendeesRes.data || [];
+  const totalRsvps = attendees.length;
+  const totalPeople = attendees
+    .filter((a) => a.status === "aanwezig")
+    .reduce((sum, a) => sum + (a.guest_count || 1), 0);
+  return { userCount: userCount || 0, eventCount: eventCount || 0, totalRsvps, totalPeople };
+}
+
+export async function listRecentFeedback(limit) {
+  const { data, error } = await supabase
+    .from("feedback")
+    .select("*")
+    .order("created_at", { ascending: false })
+    .limit(limit || 20);
+  if (error) throw error;
+  return data;
+}
+
+export async function listRecentMessages(limit) {
+  const { data, error } = await supabase
+    .from("messages")
+    .select("*")
+    .order("created_at", { ascending: false })
+    .limit(limit || 20);
+  if (error) throw error;
+  return data;
+}
+
+// Voor troubleshooting: een event opzoeken op titel of code, ongeacht wie
+// de eigenaar is (werkt enkel voor een admin dankzij de RLS-policy erboven
+// — voor events was select toch al publiek, dit is dus vooral een gemak).
+export async function adminSearchEvents(query) {
+  const { data, error } = await supabase
+    .from("events")
+    .select("*")
+    .or(`title.ilike.%${query}%,code.ilike.%${query}%`)
+    .order("created_at", { ascending: false })
+    .limit(20);
+  if (error) throw error;
+  return data;
+}
+
+export async function adminListUsers() {
+  const { data, error } = await supabase.rpc("admin_list_users");
+  if (error) throw error;
+  return data;
+}
+
+// Verwijdert het account van EEN ANDER account (enkel bruikbaar door een
+// admin — server-side geverifieerd in de delete-account Edge Function,
+// niet enkel hier client-side).
+export async function adminDeleteUser(targetUserId) {
+  const { error } = await supabase.functions.invoke("delete-account", {
+    body: { target_user_id: targetUserId },
+  });
+  if (error) throw error;
 }
 
 export async function removeAttendee(id) {
@@ -347,5 +444,15 @@ export async function updateAttendeeHostNote(attendeeId, hostNote) {
 
 export async function sendContactMessage(name, email, message) {
   const { error } = await supabase.from("messages").insert({ name, email, message });
+  if (error) throw error;
+}
+
+export async function sendFeedback(message, email) {
+  const { error } = await supabase.from("feedback").insert({
+    message,
+    email: email || null,
+    page: location.hash || "/",
+    user_id: state.user?.id || null,
+  });
   if (error) throw error;
 }

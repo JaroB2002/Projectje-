@@ -1,17 +1,21 @@
 // =========================================================
 // Edge Function: delete-account
 //
-// Laat een ingelogde gebruiker zijn EIGEN account verwijderen.
+// Twee gebruiksmodi:
+// 1. Een ingelogde gebruiker verwijdert zijn EIGEN account (geen body nodig).
+// 2. Een ADMIN verwijdert het account van iemand anders — enkel mogelijk als
+//    de aanroeper zelf (via zijn JWT) een profiel heeft met is_admin = true.
+//    Dat wordt HIER, server-side, geverifieerd met de service_role key
+//    (dus niet enkel vertrouwd op wat de client beweert te zijn) — precies
+//    om te voorkomen dat iemand zichzelf admin-rechten toe-eigent door de
+//    functie rechtstreeks aan te roepen met een verzonnen "ik ben admin"-vlag.
+//
 // Dit MOET server-side gebeuren: het verwijderen van een auth.users-rij
 // vereist de service_role key, die nooit in front-end code mag staan.
 //
-// Wat er gebeurt:
-// 1. Leest de JWT van de ingelogde gebruiker uit de Authorization-header
-// 2. Zoekt op wie die gebruiker is (met de ANON key — enkel om de JWT te
-//    verifiëren, geen verhoogde rechten hier)
-// 3. Verwijdert die gebruiker met de admin-API (service_role key)
-// 4. Dankzij "on delete cascade" in het schema verdwijnen automatisch ook
-//    zijn profiel, evenementen en aanwezigen
+// Verwacht optioneel in de request-body: { "target_user_id": "<uuid>" }
+// Zonder body (of zonder target_user_id): verwijdert de aanroeper zichzelf.
+// Met target_user_id: enkel toegestaan als de aanroeper admin is.
 //
 // Deploy met: supabase functions deploy delete-account
 // =========================================================
@@ -22,6 +26,15 @@ Deno.serve(async (req) => {
     const authHeader = req.headers.get("Authorization");
     if (!authHeader) {
       return new Response(JSON.stringify({ error: "Niet ingelogd." }), { status: 401 });
+    }
+
+    let targetUserId = null;
+    try {
+      const body = await req.json();
+      if (body && body.target_user_id) targetUserId = body.target_user_id;
+    } catch (_e) {
+      // Geen (geldige) JSON-body meegestuurd — dat is prima, betekent
+      // gewoon "verwijder mezelf".
     }
 
     const supabaseUrl = Deno.env.get("SUPABASE_URL");
@@ -40,7 +53,27 @@ Deno.serve(async (req) => {
 
     // Admin-client met de service_role key: enkel HIER, nooit in de browser.
     const adminClient = createClient(supabaseUrl, serviceRoleKey);
-    const { error: deleteError } = await adminClient.auth.admin.deleteUser(userData.user.id);
+
+    let userIdToDelete = userData.user.id;
+
+    if (targetUserId && targetUserId !== userData.user.id) {
+      // Iemand anders verwijderen dan jezelf: dit MOET een admin zijn.
+      // Check dit rechtstreeks in de databank met de admin-client (bypassed
+      // RLS, dus dit is de echte, betrouwbare waarheid — niet af te leiden
+      // uit iets wat de client zelf meestuurt).
+      const { data: callerProfile, error: profileError } = await adminClient
+        .from("profiles")
+        .select("is_admin")
+        .eq("id", userData.user.id)
+        .single();
+
+      if (profileError || !callerProfile?.is_admin) {
+        return new Response(JSON.stringify({ error: "Niet toegestaan: enkel een admin kan een ander account verwijderen." }), { status: 403 });
+      }
+      userIdToDelete = targetUserId;
+    }
+
+    const { error: deleteError } = await adminClient.auth.admin.deleteUser(userIdToDelete);
     if (deleteError) {
       return new Response(JSON.stringify({ error: deleteError.message }), { status: 400 });
     }
